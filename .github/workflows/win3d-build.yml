@@ -3,19 +3,16 @@ name: Build win3d guest package
 # Unofficial CI builds of the win3d Windows guest driver package
 # (guest/win3d). Builds the package with the component's own
 # scripts/build.sh, assembles the release zip with scripts/release.sh
-# --dry-run, uploads it as a workflow artifact, and, when asked, publishes it
-# as a GitHub release of this repository.
+# --dry-run and uploads it as a workflow artifact. When a release is published
+# in this repository, the zip and its checksums are attached to that release.
 #
 # The driver is test-signed with a certificate made fresh for each run. Its
 # private key exists only on the runner and is discarded with it.
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
-    inputs:
-      publish:
-        description: 'Publish the package as a GitHub release'
-        type: boolean
-        default: false
   pull_request:
     paths:
       - 'guest/win3d/**'
@@ -51,9 +48,20 @@ jobs:
       - name: Work out the release version
         id: version
         working-directory: guest/win3d
+        env:
+          TAG: ${{ github.event.release.tag_name }}
         run: |
+          # A release tagged win3d-v<version> or v<version>, whose version
+          # starts with installer/VERSION, is built under that version. Any
+          # other run gets installer/VERSION plus the run number.
           base=$(cat installer/VERSION)
-          echo "version=${base}-build.${GITHUB_RUN_NUMBER}" >>"$GITHUB_OUTPUT"
+          version=${TAG#win3d-v}
+          version=${version#v}
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] ||
+             [ "${version%%-*}" != "$base" ]; then
+            version=${base}-build.${GITHUB_RUN_NUMBER}
+          fi
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
 
       - name: Cache pinned downloads
         uses: actions/cache@v4
@@ -87,7 +95,7 @@ jobs:
           retention-days: 30
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    if: github.event_name == 'release'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -98,23 +106,22 @@ jobs:
           name: vmlab-win3d-${{ needs.build.outputs.version }}-windows-x64
           path: release
 
-      - name: Create the GitHub release
+      - name: Attach the package to the release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json body --jq .body >own-notes.md
           {
             echo '> **Unofficial build.** Built by CI in this fork from the'
             echo '> unmodified guest/win3d sources of [VMLabDev/vmlab](https://github.com/VMLabDev/vmlab).'
             echo '> Not affiliated with or endorsed by the vmlab project. Alpha,'
             echo '> test-signed: Secure Boot must be off and test signing on.'
             echo
+            if [ -s own-notes.md ]; then cat own-notes.md; echo; fi
             cat release/RELEASE-NOTES.md
           } >notes.md
-          gh release create "win3d-v${VERSION}" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --prerelease \
-            --title "win3d ${VERSION} (unofficial build)" \
-            --notes-file notes.md \
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
             release/*.zip release/SHA256SUMS
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md

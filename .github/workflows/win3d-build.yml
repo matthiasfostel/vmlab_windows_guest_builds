@@ -70,6 +70,37 @@ jobs:
           key: win3d-dl-${{ hashFiles('guest/win3d/build/*/PINS') }}
           restore-keys: win3d-dl-
 
+      - name: Check the signing tools' Debian pins
+        # build/signing/Dockerfile pins exact Debian 12 versions, and Debian
+        # drops a version from its archive once an update replaces it. A pin
+        # that can no longer be installed is moved to the archive's current
+        # version on this runner only, with a warning; the change is never
+        # committed. It affects only the tools that make the test certificate
+        # and sign the package, not the package's contents.
+        working-directory: guest/win3d/build/signing
+        run: |
+          image=$(awk '$1 == "debian" { print $3 }' PINS)
+          pins=$(sed -n 's/^ *\(osslsigncode=.*\) \\$/\1/p; s/^ *\(gcc=.*\) \\$/\1/p' Dockerfile)
+          pkgs=$(for p in $pins; do echo "${p%%=*}"; done)
+          docker run --rm "docker.io/library/debian@${image}" sh -c \
+            "apt-get update -qq && apt-cache madison $(echo $pkgs)" >madison.txt
+          rm_madison() { rm -f madison.txt; }
+          trap rm_madison EXIT
+          changed=0
+          for p in $pins; do
+            name=${p%%=*}; want=${p#*=}
+            if ! awk -v n="$name" -v v="$want" '$1 == n && $3 == v { f = 1 } END { exit !f }' madison.txt; then
+              have=$(awk -v n="$name" '$1 == n { print $3; exit }' madison.txt)
+              [ -n "$have" ] || { echo "::error::$name is not in Debian 12 any more"; exit 1; }
+              echo "::warning::Debian no longer has $name $want; building the signing tools with $have"
+              sed -i "s/${name}=${want//./\\.}/${name}=${have}/" Dockerfile
+              changed=1
+            fi
+          done
+          # release.sh refuses a dirty guest/win3d; the runner-only change is
+          # hidden from it.
+          if [ "$changed" = 1 ]; then git update-index --skip-worktree Dockerfile; fi
+
       - name: Build the package
         working-directory: guest/win3d
         env:

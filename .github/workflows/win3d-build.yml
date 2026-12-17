@@ -79,10 +79,10 @@ jobs:
         # and sign the package, not the package's contents.
         working-directory: guest/win3d/build/signing
         run: |
-          image=$(awk '$1 == "debian" { print $3 }' PINS)
+          image=$(awk '$1 == "debian" { print $3 "@" $4 }' PINS)
           pins=$(sed -n 's/^ *\(osslsigncode=.*\) \\$/\1/p; s/^ *\(gcc=.*\) \\$/\1/p' Dockerfile)
           pkgs=$(for p in $pins; do echo "${p%%=*}"; done)
-          docker run --rm "docker.io/library/debian@${image}" sh -c \
+          docker run --rm "$image" sh -c \
             "apt-get update -qq && apt-cache madison $(echo $pkgs)" >madison.txt
           rm_madison() { rm -f madison.txt; }
           trap rm_madison EXIT
